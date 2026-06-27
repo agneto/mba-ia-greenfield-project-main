@@ -109,7 +109,7 @@ _Subprojects in scope:_
 
 **Capability:** Processamento automático após o upload: extração de duração e metadados; Geração automática de thumbnail a partir de um frame do vídeo
 
-**Context:** The worker must (a) extract video duration and stream metadata and (b) generate a thumbnail image from a frame at approximately 10 seconds. Both operations require FFmpeg/FFprobe, which are installed in the worker container. The question is whether to use a Node.js wrapper library or invoke the binaries directly.
+**Context:** The worker must (a) extract video duration and stream metadata and (b) generate a thumbnail image from a representative frame of the video (via FFmpeg's `thumbnail` filter, which avoids the black/blank frames a fixed-time seek can land on). Both operations require FFmpeg/FFprobe, which are installed in the worker container. The question is whether to use a Node.js wrapper library or invoke the binaries directly.
 
 **Options:**
 
@@ -184,7 +184,7 @@ _Subprojects in scope:_
 
 **Decision:** A (302 redirect to presigned MinIO/S3 URL)
 
-**Note on public URL:** MinIO's internal hostname (`minio:9000`) is not accessible from the client browser. The StorageService uses a `STORAGE_PUBLIC_URL` env var (`http://localhost:9000` in dev) to rewrite presigned URLs before returning them to clients. Worker-internal operations use the internal endpoint directly.
+**Note on public URL:** MinIO's internal hostname (`minio:9000`) is not accessible from the client browser, so client-facing presigned URLs must target `STORAGE_PUBLIC_URL` (`http://localhost:9000` in dev). Because `host` is a SigV4-signed header, the StorageService signs these with a dedicated **public S3 client** (`endpoint: STORAGE_PUBLIC_URL`) rather than rewriting the origin after signing — string-rewriting the host invalidates the signature (`SignatureDoesNotMatch`). A separate **internal client** (`endpoint: STORAGE_ENDPOINT`) handles worker-internal operations and server-to-storage calls.
 
 ---
 

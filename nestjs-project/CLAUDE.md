@@ -186,22 +186,25 @@ NestJS with standard module structure. Source lives in `src/`, compiled output i
 
 The `video-worker` container runs as a separate NestJS application context (`src/worker/main.ts`) bootstrapped with `NestFactory.createApplicationContext`. It has no HTTP adapter.
 
+Its `WorkerModule` (`src/worker/worker.module.ts`) registers `Video`, `Channel` and `User` in its TypeORM `DataSource` — the worker only queries `Video`, but TypeORM must resolve the full `Video → Channel → User` relationship graph or it fails to boot.
+
 `VideoProcessingConsumer` (`src/worker/video-processing.consumer.ts`) extends `WorkerHost` and processes `VIDEO_PROCESSING_QUEUE` jobs:
-1. Fetches video row from DB
+1. Sets the video row to `processing`, then loads it from DB
 2. Generates an internal presigned URL for the video file (uses `minio:9000` directly)
 3. Runs `ffprobe` to extract duration and metadata
-4. Runs `ffmpeg` to generate a thumbnail frame (seeks to 10 s, or 1 s if shorter)
-5. Uploads thumbnail to MinIO via `StorageService.putObject`
+4. Runs `ffmpeg` with the `thumbnail` filter (`-vf thumbnail,scale=1280:-1 -frames:v 1`) to capture a representative frame
+5. Uploads the thumbnail to MinIO via `StorageService.putObject` under `thumbnails/${slug}.jpg`
 6. Updates video row to `ready` with `duration_seconds`, `thumbnail_key`, `metadata`
-7. On error: updates status to `error` with `error_message`
+7. On error (`@OnWorkerEvent('failed')`): updates status to `error` with `error_message`
 
 ### StorageService
 
-`StorageService` (`src/storage/storage.service.ts`) is a global provider that wraps `@aws-sdk/client-s3`:
+`StorageService` (`src/storage/storage.service.ts`) is a global provider that wraps `@aws-sdk/client-s3` with **two S3 clients**, because `host` is a SigV4-signed header — a presigned URL must be signed against the exact host the caller will hit (signing internally and rewriting the origin yields `SignatureDoesNotMatch`):
 
-- Internal endpoint (`STORAGE_ENDPOINT`, e.g. `http://minio:9000`) — used by S3Client and worker internal URLs
-- Public endpoint (`STORAGE_PUBLIC_URL`, e.g. `http://localhost:9000`) — used for client-facing presigned URLs (origin is rewritten before returning)
-- All presigned URLs for the API client use the public origin; worker-internal URLs use the internal origin directly
+- **Internal client** — `endpoint: STORAGE_ENDPOINT` (e.g. `http://minio:9000`). Used for server-to-storage operations (`putObject`, `objectExists`) and the worker's internal presigned input URLs.
+- **Public client** — `endpoint: STORAGE_PUBLIC_URL` (e.g. `http://localhost:9000`). Signs client-facing presigned upload/stream/download URLs against the public host.
+- Both clients set `requestChecksumCalculation`/`responseChecksumValidation` to `WHEN_REQUIRED`, so the SDK does not bake a CRC32 checksum into presigned PUT URLs (a plain browser/curl PUT cannot send it, which would otherwise cause `SignatureDoesNotMatch`).
+- When `STORAGE_PUBLIC_URL === STORAGE_ENDPOINT` (e.g. a single prod endpoint), the two clients are configured identically.
 
 ## Code Conventions
 

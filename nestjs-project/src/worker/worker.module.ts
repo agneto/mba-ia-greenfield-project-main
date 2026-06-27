@@ -2,7 +2,9 @@ import { Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { ConfigModule, ConfigType } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { Channel } from '../channels/entities/channel.entity';
 import { StorageModule } from '../storage/storage.module';
+import { User } from '../users/entities/user.entity';
 import { Video } from '../videos/entities/video.entity';
 import { VIDEO_PROCESSING_QUEUE } from '../videos/videos.constants';
 import databaseConfig from '../config/database.config';
@@ -26,7 +28,7 @@ import { VideoProcessingConsumer } from './video-processing.consumer';
         username: dbConfig.username,
         password: dbConfig.password,
         database: dbConfig.name,
-        entities: [Video],
+        entities: [Video, Channel, User],
         synchronize: false,
       }),
     }),
