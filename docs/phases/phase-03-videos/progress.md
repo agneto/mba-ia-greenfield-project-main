@@ -15,8 +15,8 @@
 
 ### SI-03.3 — Storage Module
 - **Status:** completed
-- **Tests:** `src/storage/storage.service.spec.ts` (6 tests), `src/storage/storage.service.integration-spec.ts` (4 tests) — PASS
-- **Observations:** `StorageService` wraps `@aws-sdk/client-s3` and `@aws-sdk/s3-request-presigner`. Implements `generateUploadPresignedUrl`, `generateStreamPresignedUrl`, `generateDownloadPresignedUrl`, `generateInternalPresignedUrl`, `putObject`, `objectExists`. Public-URL rewriting replaces the internal `minio:9000` origin with `STORAGE_PUBLIC_URL` in client-facing URLs. `StorageModule` is `@Global()`.
+- **Tests:** `src/storage/storage.service.spec.ts` (11 tests), `src/storage/storage.service.integration-spec.ts` (4 tests) — PASS
+- **Observations:** `StorageService` wraps `@aws-sdk/client-s3` and `@aws-sdk/s3-request-presigner`. Implements `generateUploadPresignedUrl`, `generateStreamPresignedUrl`, `generateDownloadPresignedUrl`, `generateInternalPresignedUrl`, `putObject`, `objectExists`. Uses **two S3 clients** — an internal client (`STORAGE_ENDPOINT` = `minio:9000`) for server-to-storage operations and worker-internal presigned URLs, and a public client (`STORAGE_PUBLIC_URL` = `localhost:9000`) that signs client-facing presigned URLs against the public host. `host` is a signed header, so signing against the internal host and rewriting the origin breaks the signature (`SignatureDoesNotMatch`) — hence two clients, no string rewriting. Both clients set `requestChecksumCalculation: 'WHEN_REQUIRED'` so AWS SDK v3 does not bake a CRC32 into presigned PUT URLs (which a browser/curl PUT cannot satisfy). `StorageModule` is `@Global()`. _(Storage signing fixed in `bugfix/phase-03-storage-presign-and-worker-entities`.)_
 
 ### SI-03.4 — Queue Infrastructure and Constants
 - **Status:** completed
@@ -36,7 +36,7 @@
 ### SI-03.7 — Video Worker (Processing Consumer)
 - **Status:** completed
 - **Tests:** `src/worker/video-processing.consumer.spec.ts` (8 tests) — PASS
-- **Observations:** `VideoProcessingConsumer` extends `WorkerHost`, decorated with `@Processor(VIDEO_PROCESSING_QUEUE)`. Uses FFprobe (via child process) to extract duration and raw metadata, FFmpeg to generate a thumbnail frame. Results saved to MinIO via `StorageService.putObject`. Video row updated to `ready` with `duration_seconds`, `thumbnail_key`, `metadata`. On error: status set to `error` with `error_message`. Worker bootstrapped via `NestFactory.createApplicationContext` (no HTTP adapter).
+- **Observations:** `VideoProcessingConsumer` extends `WorkerHost`, decorated with `@Processor(VIDEO_PROCESSING_QUEUE)`. Uses FFprobe (via `child_process`) to extract duration and raw metadata, and FFmpeg with the `thumbnail` filter (`-vf thumbnail,scale=1280:-1 -frames:v 1`) to capture a representative frame at `/tmp/thumb-${videoId}.jpg`. Thumbnail uploaded to MinIO via `StorageService.putObject` under `thumbnails/${slug}.jpg`. Video row updated to `ready` with `duration_seconds`, `thumbnail_key`, `metadata`. On error (`@OnWorkerEvent('failed')`): status set to `error` with `error_message`. Worker bootstrapped via `NestFactory.createApplicationContext` (no HTTP adapter). The worker `DataSource` registers `Video`, `Channel` and `User` — TypeORM must resolve the full `Video → Channel → User` relationship graph or it fails to boot. _(Worker entity-graph fix in `bugfix/phase-03-storage-presign-and-worker-entities`.)_
 
 ### SI-03.8 — Streaming, Download, and Info Endpoints
 - **Status:** completed
@@ -45,5 +45,5 @@
 
 ### SI-03.9 — TypeScript Compilation, Lint, and Full Test Suite
 - **Status:** completed
-- **Tests:** 31/31 unit+integration suites (196 tests), 4/4 e2e suites (70 tests) — all PASS
-- **Observations:** `npx tsc --noEmit` exits 0. `npm run lint` 0 errors (48 warnings, all pre-existing). All suites pass with `--runInBand`. Committed on `feature/phase-03-video-upload-and-processing`.
+- **Tests:** 31/31 unit+integration suites (199 tests), 4/4 e2e suites (70 tests) — all PASS
+- **Observations:** `npx tsc --noEmit` exits 0. `npm run lint` 0 errors (48 warnings, all pre-existing). All suites pass with `--runInBand`. Pipeline verified end-to-end against the Compose stack (real upload → worker → `ready`, with `duration_seconds`, `thumbnail_key`, `metadata`; stream/download 302). Phase 03 built on `feature/phase-03-video-upload-and-processing`; runtime storage/worker fixes on `bugfix/phase-03-storage-presign-and-worker-entities`.

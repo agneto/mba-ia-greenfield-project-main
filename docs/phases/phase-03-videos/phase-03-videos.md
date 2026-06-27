@@ -128,10 +128,10 @@ interface VideoProcessingPayload {
 2. Update status → `processing`.
 3. Generate internal presigned GET URL for `storage_key` (15-min, uses internal MinIO endpoint).
 4. Run `ffprobe` on the presigned URL → extract `duration_seconds` and `metadata`.
-5. Create temp dir, run `ffmpeg` to extract thumbnail frame at 10s (fallback to 0s on short videos).
-6. Upload thumbnail Buffer to `thumbnail_key = videos/${slug}/thumbnail.jpg`.
+5. Run `ffmpeg` with the `thumbnail` filter (`-vf thumbnail,scale=1280:-1 -frames:v 1`) to capture a representative frame at `/tmp/thumb-${videoId}.jpg`.
+6. Upload thumbnail Buffer to `thumbnail_key = thumbnails/${slug}.jpg`.
 7. Update video: `{ status: 'ready', duration_seconds, metadata, thumbnail_key }`.
-8. Clean up temp dir (always, in `finally`).
+8. Remove the temp thumbnail file (best-effort `unlink`).
 
 **Failure handling (`@OnWorkerEvent('failed')`):**
 - Called after all retry attempts exhausted.
@@ -228,14 +228,13 @@ interface VideoProcessingPayload {
 - Install `@aws-sdk/client-s3` and `@aws-sdk/s3-request-presigner` in nestjs-project
 - Create `src/storage/storage.module.ts` — `StorageModule` with `StorageService` as provider, marked `@Global()` and exported. Import `ConfigModule` to access `storageConfig`. The global marking avoids importing StorageModule in both VideosModule and WorkerModule.
 - Create `src/storage/storage.service.ts` — `StorageService` injecting `storageCfg: ConfigType<typeof storageConfig>`:
-  - Initializes `S3Client` in constructor with `endpoint`, `region: 'us-east-1'`, `credentials`, `forcePathStyle: true`
-  - `generateUploadPresignedUrl(key: string): Promise<string>` — PutObjectCommand, 15-min expiry, replaces endpoint origin with public URL origin
-  - `generateStreamPresignedUrl(key: string): Promise<string>` — GetObjectCommand, 1-hour expiry, public URL
-  - `generateDownloadPresignedUrl(key: string, filename: string): Promise<string>` — GetObjectCommand with `ResponseContentDisposition`, 1-hour expiry, public URL
-  - `generateInternalPresignedUrl(key: string, expirySeconds?: number): Promise<string>` — GetObjectCommand, internal URL (no replacement) — used by worker
-  - `putObject(key: string, body: Buffer, contentType: string): Promise<void>` — PutObjectCommand with Buffer body
-  - `objectExists(key: string): Promise<boolean>` — HeadObjectCommand, catches NotFound error
-  - Private `toPublicUrl(url: string): string` — replaces internal origin with public origin
+  - Constructs **two** `S3Client`s sharing a base config (`region: 'us-east-1'`, `credentials`, `forcePathStyle: true`, `requestChecksumCalculation: 'WHEN_REQUIRED'`, `responseChecksumValidation: 'WHEN_REQUIRED'`): an **internal** client (`endpoint: STORAGE_ENDPOINT`) and a **public** client (`endpoint: STORAGE_PUBLIC_URL`). `host` is a signed header, so each presigned URL must be signed against the host the caller will hit — no string rewriting.
+  - `generateUploadPresignedUrl(key: string): Promise<string>` — public client, PutObjectCommand, 15-min expiry
+  - `generateStreamPresignedUrl(key: string): Promise<string>` — public client, GetObjectCommand, 1-hour expiry
+  - `generateDownloadPresignedUrl(key: string, filename: string): Promise<string>` — public client, GetObjectCommand with `ResponseContentDisposition`, 1-hour expiry
+  - `generateInternalPresignedUrl(key: string, expirySeconds?: number): Promise<string>` — internal client, GetObjectCommand — used by the worker for ffprobe/ffmpeg input
+  - `putObject(key: string, body: Buffer, contentType: string): Promise<void>` — internal client, PutObjectCommand with Buffer body
+  - `objectExists(key: string): Promise<boolean>` — internal client, HeadObjectCommand, catches NotFound error
 - Add `StorageModule` to `src/app.module.ts` imports
 
 **Tests:**
@@ -378,12 +377,12 @@ interface VideoProcessingPayload {
   - `process(job: Job<VideoProcessingPayload>)`:
     1. Load Video from DB; skip if status is `ready` or `error` (idempotent)
     2. Update status → `processing`
-    3. Generate internal presigned GET URL for `storage_key` (15-min)
+    3. Generate internal presigned GET URL for `storage_key` (1-hour, internal host)
     4. Run `ffprobe` on URL → parse duration and metadata
-    5. Create temp dir; run `ffmpeg` to extract thumbnail at 10s
-    6. Read thumbnail Buffer; upload to `thumbnail_key = \`videos/${video.slug}/thumbnail.jpg\``
+    5. Run `ffmpeg` with the `thumbnail` filter (`-vf thumbnail,scale=1280:-1 -frames:v 1`) → `/tmp/thumb-${videoId}.jpg`
+    6. Read thumbnail Buffer; upload to `thumbnail_key = \`thumbnails/${video.slug}.jpg\``
     7. Update video: `{ status: ready, duration_seconds, metadata, thumbnail_key }`
-    8. Clean up temp dir (always in `finally`)
+    8. Remove the temp thumbnail file (best-effort `unlink`)
   - `@OnWorkerEvent('failed') onFailed(job, error)`:
     - If `job` is defined and attempts exhausted: update video `{ status: error, error_message: error.message }`
 - Update `nestjs-project/Dockerfile.worker.dev`:

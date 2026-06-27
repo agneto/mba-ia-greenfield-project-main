@@ -210,25 +210,39 @@ import { PutObjectCommand } from '@aws-sdk/client-s3';
 
 await s3Client.send(new PutObjectCommand({
   Bucket: 'streamtube-videos',
-  Key: 'videos/abc123/thumbnail.jpg',
-  Body: thumbnailBuffer,       // Buffer from fs.readFile()
+  Key: 'thumbnails/abc123.jpg',   // thumbnails/${slug}.jpg
+  Body: thumbnailBuffer,          // Buffer from fs.readFile()
   ContentType: 'image/jpeg',
 }));
 ```
 
-### Public URL rewriting
+### Public vs internal hosts: two S3 clients (not URL rewriting)
 
-Presigned URLs contain the S3Client endpoint origin. To make them client-accessible, replace the internal origin with the public origin:
+`host` is a signed header in SigV4. Signing a presigned URL against the internal
+endpoint (`minio:9000`) and then string-replacing the origin to the public host
+(`localhost:9000`) invalidates the signature → `SignatureDoesNotMatch`. Use two
+S3 clients instead, each signing against the host the caller will actually hit:
 
 ```typescript
-private toPublicUrl(url: string): string {
-  const internal = new URL(this.storageCfg.endpoint);
-  const pub = new URL(this.storageCfg.publicUrl);
-  return url.replace(internal.origin, pub.origin);
-}
+const baseConfig = {
+  region: 'us-east-1',
+  credentials: { accessKeyId, secretAccessKey },
+  forcePathStyle: true,
+  // SDK v3 (>=3.729) defaults to WHEN_SUPPORTED, which bakes a CRC32 checksum
+  // into presigned URLs that a plain browser/curl PUT does not send. WHEN_REQUIRED
+  // keeps presigned upload URLs usable by any HTTP client.
+  requestChecksumCalculation: 'WHEN_REQUIRED' as const,
+  responseChecksumValidation: 'WHEN_REQUIRED' as const,
+};
+
+// Server-to-storage ops + worker-internal presigned URLs (ffprobe/ffmpeg input)
+const internalClient = new S3Client({ ...baseConfig, endpoint: STORAGE_ENDPOINT });
+// Client-facing presigned upload/stream/download URLs handed to the browser
+const publicClient = new S3Client({ ...baseConfig, endpoint: STORAGE_PUBLIC_URL });
 ```
 
-`URL.origin` is `protocol + hostname + port`. Replacing only the origin (not the entire URL) preserves the path, bucket name, and query string (HMAC signature).
+When `STORAGE_PUBLIC_URL === STORAGE_ENDPOINT` (e.g. prod single endpoint) the two
+clients are configured identically.
 
 ---
 
@@ -266,35 +280,29 @@ Using `execFile` (not `exec`) avoids shell injection — arguments are passed as
 ### FFmpeg thumbnail extraction
 
 ```typescript
-async function generateThumbnail(inputUrl: string, outputPath: string, seekSeconds = 10): Promise<void> {
+async function generateThumbnail(inputUrl: string, outputPath: string): Promise<void> {
   await execFileAsync('ffmpeg', [
-    '-ss', String(seekSeconds),
     '-i', inputUrl,
-    '-vframes', '1',
-    '-y',               // Overwrite output
+    '-vf', 'thumbnail,scale=1280:-1', // pick a representative frame, scale to 1280px wide
+    '-frames:v', '1',
+    '-y',                              // overwrite output
     outputPath,
   ]);
 }
 ```
 
-`-ss` before `-i` enables fast seek (input seeking, more efficient than output seeking). For short videos (< 10s), ffmpeg falls back to frame 0 automatically.
+The `thumbnail` filter selects the most representative frame across the stream
+(avoids black/blank frames a fixed-time seek can hit), and `scale=1280:-1`
+normalizes the width to 1280px keeping aspect ratio.
 
-### Temp directory management
+### Temp file management
 
 ```typescript
-import * as os from 'os';
-import * as path from 'path';
-import * as fs from 'fs/promises';
+import { readFile, unlink } from 'fs/promises';
 
-const tmpDir = path.join(os.tmpdir(), `video-${videoId}`);
-await fs.mkdir(tmpDir, { recursive: true });
-const thumbPath = path.join(tmpDir, 'thumbnail.jpg');
-
-try {
-  await generateThumbnail(presignedUrl, thumbPath);
-  const thumbBuffer = await fs.readFile(thumbPath);
-  // upload thumbBuffer to MinIO
-} finally {
-  await fs.rm(tmpDir, { recursive: true, force: true }); // always clean up
-}
+const thumbPath = `/tmp/thumb-${videoId}.jpg`;
+await generateThumbnail(presignedUrl, thumbPath);
+const thumbBuffer = await readFile(thumbPath);
+await unlink(thumbPath).catch(() => undefined); // best-effort cleanup
+// upload thumbBuffer to MinIO under key `thumbnails/${slug}.jpg`
 ```

@@ -70,8 +70,8 @@ _None. Phase 03 has no UI scope — explicitly deferred._
 ### ADV-01 — FFmpeg binary in worker container
 The worker Dockerfile must install `ffmpeg` (includes `ffprobe`) via `apt-get install -y ffmpeg`. Both `ffprobe` and `ffmpeg` must support HTTP URLs as input — this is the default behavior in standard builds. No action required during planning; confirmed at implementation time (SI-03.1).
 
-### ADV-02 — Public URL rewriting for presigned URLs
-Client-facing presigned URLs must have their origin replaced from the internal Docker endpoint to the public-accessible endpoint. This is implemented in `StorageService.toPublicUrl()`. The worker uses internal presigned URLs without replacement. This is documented in TD-06 and must be implemented as noted.
+### ADV-02 — Public vs internal host for presigned URLs
+Client-facing presigned URLs must target the public-accessible host, while server/worker operations target the internal Docker host. Because `host` is a SigV4-signed header, this is implemented with **two S3 clients** in `StorageService` (a public client signed against `STORAGE_PUBLIC_URL` and an internal client signed against `STORAGE_ENDPOINT`) — not by string-rewriting the origin after signing, which would invalidate the signature. This is documented in TD-06.
 
 ### ADV-03 — Worker uses NestFactory.createApplicationContext
 The worker standalone app must not import any HTTP-specific modules (NestJS HTTP adapters, Express middleware, Swagger). WorkerModule imports: ConfigModule, TypeOrmModule, BullModule, StorageModule, and the VideoProcessingConsumer. No AuthModule or ThrottlerModule needed in the worker.
