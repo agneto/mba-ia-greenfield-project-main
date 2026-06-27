@@ -34,6 +34,11 @@ docker compose exec nestjs-api npm run start:dev
 Services:
 - `nestjs-api` — NestJS API, port `3000`
 - `db` — PostgreSQL 17, port `5432`, database `streamtube`, user/password `streamtube`
+- `redis` — Redis 7, port `6379` — BullMQ job queue backend
+- `minio` — MinIO object storage, API port `9000`, console port `9001`, credentials `streamtube`/`streamtube_secret`
+- `minio-init` — one-shot container that creates the `streamtube-videos` bucket on startup
+- `mailpit` — SMTP capture, port `1025` (SMTP), port `8025` (web UI)
+- `video-worker` — video processing container (FFmpeg + Node), consumes BullMQ jobs from Redis
 
 All verification and teardown commands run on the **host machine**:
 
@@ -44,9 +49,16 @@ curl http://localhost:3000
 # Verify PostgreSQL is ready (runs inside the db container)
 docker compose exec db pg_isready -U streamtube
 
+# Verify Redis is ready
+docker compose exec redis redis-cli ping   # expect PONG
+
+# Check MinIO health
+curl -s http://localhost:9000/minio/health/live   # expect 200
+
 # Check container logs
 docker compose logs nestjs-api
 docker compose logs db
+docker compose logs video-worker
 
 # Tear down the entire environment
 docker compose down
@@ -148,6 +160,49 @@ NestJS with standard module structure. Source lives in `src/`, compiled output i
 
 - Each domain feature gets its own module (e.g., `UsersModule`, `VideosModule`) registered in `AppModule`
 - Controllers handle HTTP routing; Services hold business logic; both are scoped to their module
+
+### Domain Modules
+
+| Module | Provider class | Registered in | Notes |
+|--------|---------------|--------------|-------|
+| `UsersModule` | `UsersService` | `AppModule` | User CRUD, profile |
+| `AuthModule` | `AuthService`, `JwtStrategy` | `AppModule` | JWT auth, refresh tokens, email verification |
+| `ChannelsModule` | `ChannelsService` | `AppModule` | One channel per user, auto-created on registration |
+| `StorageModule` | `StorageService` | `AppModule` | `@Global()` — S3-compatible (MinIO) presigned URL generation; injected globally |
+| `VideosModule` | `VideosService`, `VideosController` | `AppModule` | Video lifecycle: upload initiation, completion, streaming, download |
+| `MailModule` | `MailService` | `AppModule` | Transactional email via Nodemailer |
+
+### Video Endpoints (`/videos`)
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| `POST` | `/videos` | JWT | Initiate upload — creates video row, returns `{ id, slug, uploadUrl }` |
+| `POST` | `/videos/:id/complete-upload` | JWT | Mark upload done — verifies file in MinIO, dispatches BullMQ job |
+| `GET` | `/videos/:slug` | public | Video info DTO (id, slug, title, status, thumbnailUrl, durationSeconds, channelId, createdAt) |
+| `GET` | `/videos/:slug/stream` | public | 302 → presigned stream URL (requires `ready` status) |
+| `GET` | `/videos/:slug/download` | public | 302 → presigned download URL with `Content-Disposition: attachment` |
+| `GET` | `/videos/:slug/thumbnail` | public | 302 → presigned thumbnail URL |
+
+### Video Processing Worker
+
+The `video-worker` container runs as a separate NestJS application context (`src/worker/main.ts`) bootstrapped with `NestFactory.createApplicationContext`. It has no HTTP adapter.
+
+`VideoProcessingConsumer` (`src/worker/video-processing.consumer.ts`) extends `WorkerHost` and processes `VIDEO_PROCESSING_QUEUE` jobs:
+1. Fetches video row from DB
+2. Generates an internal presigned URL for the video file (uses `minio:9000` directly)
+3. Runs `ffprobe` to extract duration and metadata
+4. Runs `ffmpeg` to generate a thumbnail frame (seeks to 10 s, or 1 s if shorter)
+5. Uploads thumbnail to MinIO via `StorageService.putObject`
+6. Updates video row to `ready` with `duration_seconds`, `thumbnail_key`, `metadata`
+7. On error: updates status to `error` with `error_message`
+
+### StorageService
+
+`StorageService` (`src/storage/storage.service.ts`) is a global provider that wraps `@aws-sdk/client-s3`:
+
+- Internal endpoint (`STORAGE_ENDPOINT`, e.g. `http://minio:9000`) — used by S3Client and worker internal URLs
+- Public endpoint (`STORAGE_PUBLIC_URL`, e.g. `http://localhost:9000`) — used for client-facing presigned URLs (origin is rewritten before returning)
+- All presigned URLs for the API client use the public origin; worker-internal URLs use the internal origin directly
 
 ## Code Conventions
 

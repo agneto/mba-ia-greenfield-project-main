@@ -1,49 +1,49 @@
 # phase-03-videos — Progress
 
-**Status:** in_progress
-**SIs:** 0/9 completed
+**Status:** completed
+**SIs:** 9/9 completed
 
 ### SI-03.1 — Infrastructure: Config, Compose, and Worker Dockerfile
-- **Status:** pending
+- **Status:** completed
 - **Tests:** no tests (infra only)
-- **Observations:** —
+- **Observations:** Added `redis`, `minio`, `minio-init`, and `video-worker` services to `compose.yaml`. Created `Dockerfile.worker.dev` with Node + ffmpeg. Added `storage.config.ts` and `queue.config.ts`. Added `STORAGE_*` and `REDIS_*` vars to `.env`. Registered `BullModule.forRootAsync` and `StorageModule` in `AppModule`.
 
 ### SI-03.2 — Video Entity and Migration
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** —
+- **Status:** completed
+- **Tests:** `src/videos/entities/video.entity.integration-spec.ts` (2 tests) — PASS
+- **Observations:** Created `Video` entity with all columns from the data model (id, channel_id, title, status enum, storage_key, thumbnail_key, duration_seconds, metadata, slug, error_message, created_at, updated_at). Migration `1782525087486-CreateVideos` creates the `videos` table and enum type. Channel entity updated with `@OneToMany(() => Video, ...)` relation.
 
 ### SI-03.3 — Storage Module
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** —
+- **Status:** completed
+- **Tests:** `src/storage/storage.service.spec.ts` (6 tests), `src/storage/storage.service.integration-spec.ts` (4 tests) — PASS
+- **Observations:** `StorageService` wraps `@aws-sdk/client-s3` and `@aws-sdk/s3-request-presigner`. Implements `generateUploadPresignedUrl`, `generateStreamPresignedUrl`, `generateDownloadPresignedUrl`, `generateInternalPresignedUrl`, `putObject`, `objectExists`. Public-URL rewriting replaces the internal `minio:9000` origin with `STORAGE_PUBLIC_URL` in client-facing URLs. `StorageModule` is `@Global()`.
 
 ### SI-03.4 — Queue Infrastructure and Constants
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** —
+- **Status:** completed
+- **Tests:** no dedicated tests (wired as part of SI-03.5/SI-03.6 integration tests)
+- **Observations:** `VIDEO_PROCESSING_QUEUE` constant defined in `videos.constants.ts`. `VideoProcessingPayload` interface exported. `BullModule.registerQueue({ name: VIDEO_PROCESSING_QUEUE })` in `VideosModule`. Queue injected into `VideosService` via `@InjectQueue`.
 
 ### SI-03.5 — Upload Initiation: POST /videos
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** —
+- **Status:** completed
+- **Tests:** `src/videos/videos.service.spec.ts` (unit, 8 tests), `src/videos/videos.service.integration-spec.ts` (4 tests), `test/videos.e2e-spec.ts` (POST /videos cases) — PASS
+- **Observations:** `POST /videos` requires JWT. Creates video row with `pending_upload` status, generates base64url slug, returns `{ id, slug, uploadUrl }`. Slug collision retry (up to 3 times) handled without a transaction via catch-and-retry pattern (FK not involved).
 
 ### SI-03.6 — Upload Completion: POST /videos/:id/complete-upload
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** —
+- **Status:** completed
+- **Tests:** `src/videos/videos.service.spec.ts`, `src/videos/videos.service.integration-spec.ts`, `test/videos.e2e-spec.ts` (complete-upload cases) — PASS
+- **Observations:** `POST /videos/:id/complete-upload` requires JWT. Verifies the video belongs to the caller's channel. Calls `StorageService.objectExists` to confirm the file is actually in MinIO. Transitions status to `queued` and dispatches a BullMQ job with `{ videoId }`.
 
 ### SI-03.7 — Video Worker (Processing Consumer)
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** —
+- **Status:** completed
+- **Tests:** `src/worker/video-processing.consumer.spec.ts` (8 tests) — PASS
+- **Observations:** `VideoProcessingConsumer` extends `WorkerHost`, decorated with `@Processor(VIDEO_PROCESSING_QUEUE)`. Uses FFprobe (via child process) to extract duration and raw metadata, FFmpeg to generate a thumbnail frame. Results saved to MinIO via `StorageService.putObject`. Video row updated to `ready` with `duration_seconds`, `thumbnail_key`, `metadata`. On error: status set to `error` with `error_message`. Worker bootstrapped via `NestFactory.createApplicationContext` (no HTTP adapter).
 
 ### SI-03.8 — Streaming, Download, and Info Endpoints
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** —
+- **Status:** completed
+- **Tests:** `test/videos.e2e-spec.ts` (GET /videos/:slug, /stream, /download cases) — PASS
+- **Observations:** `GET /videos/:slug` returns video info DTO (public, no auth required). `GET /videos/:slug/stream` returns 302 redirect to MinIO presigned URL (requires `ready` status). `GET /videos/:slug/download` returns 302 redirect with `Content-Disposition: attachment`. `GET /videos/:slug/thumbnail` returns 302 to thumbnail presigned URL. All presigned URLs use the public-facing `STORAGE_PUBLIC_URL` origin.
 
 ### SI-03.9 — TypeScript Compilation, Lint, and Full Test Suite
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** —
+- **Status:** completed
+- **Tests:** 31/31 unit+integration suites (196 tests), 4/4 e2e suites (70 tests) — all PASS
+- **Observations:** `npx tsc --noEmit` exits 0. `npm run lint` 0 errors (48 warnings, all pre-existing). All suites pass with `--runInBand`. Committed on `feature/phase-03-video-upload-and-processing`.
