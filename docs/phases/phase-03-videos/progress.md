@@ -41,7 +41,7 @@
 ### SI-03.8 — Streaming, Download, and Info Endpoints
 - **Status:** completed
 - **Tests:** `test/videos.e2e-spec.ts` (GET /videos/:slug, /stream, /download cases) — PASS
-- **Observations:** `GET /videos/:slug` returns video info DTO (public, no auth required). `GET /videos/:slug/stream` returns 302 redirect to MinIO presigned URL (requires `ready` status). `GET /videos/:slug/download` returns 302 redirect with `Content-Disposition: attachment`. `GET /videos/:slug/thumbnail` returns 302 to thumbnail presigned URL. All presigned URLs use the public-facing `STORAGE_PUBLIC_URL` origin.
+- **Observations:** `GET /videos/:slug` returns video info DTO (public, no auth required) — includes `thumbnailUrl` (presigned GET URL or null). `GET /videos/:slug/stream` returns 302 redirect to MinIO presigned URL (requires `ready` status). `GET /videos/:slug/download` returns 302 redirect with `Content-Disposition: attachment`. There is no separate `/thumbnail` endpoint — the thumbnail URL is returned as the `thumbnailUrl` field in the info DTO. All presigned URLs use the public-facing `STORAGE_PUBLIC_URL` origin.
 
 ### SI-03.9 — TypeScript Compilation, Lint, and Full Test Suite
 - **Status:** completed

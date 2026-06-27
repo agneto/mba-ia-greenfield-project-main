@@ -178,10 +178,9 @@ NestJS with standard module structure. Source lives in `src/`, compiled output i
 |--------|------|------|-------------|
 | `POST` | `/videos` | JWT | Initiate upload — creates video row, returns `{ id, slug, uploadUrl }` |
 | `POST` | `/videos/:id/complete-upload` | JWT | Mark upload done — verifies file in MinIO, dispatches BullMQ job |
-| `GET` | `/videos/:slug` | public | Video info DTO (id, slug, title, status, thumbnailUrl, durationSeconds, channelId, createdAt) |
+| `GET` | `/videos/:slug` | public | Video info DTO (id, slug, title, status, thumbnailUrl, durationSeconds, channelId, createdAt) — `thumbnailUrl` is a presigned GET URL (or null if no thumbnail yet) |
 | `GET` | `/videos/:slug/stream` | public | 302 → presigned stream URL (requires `ready` status) |
-| `GET` | `/videos/:slug/download` | public | 302 → presigned download URL with `Content-Disposition: attachment` |
-| `GET` | `/videos/:slug/thumbnail` | public | 302 → presigned thumbnail URL |
+| `GET` | `/videos/:slug/download` | public | 302 → presigned download URL with `Content-Disposition: attachment` (requires `ready` status) |
 
 ### Video Processing Worker
 
