@@ -1,0 +1,6 @@
+.history/
+settings.local.json
+*.DS_Store
+.claude/
+_claude-sessions/
+.mcp.json
