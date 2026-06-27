@@ -56,10 +56,40 @@ describe('StorageService', () => {
     service = module.get(StorageService);
   });
 
+  // The first S3Client constructed is the internal one (server-to-storage),
+  // the second is the public one (browser-facing presigned URLs).
+  const internalSend = () =>
+    (S3Client as jest.Mock).mock.results[0].value.send as jest.Mock;
+
+  describe('client construction', () => {
+    it('builds an internal client signed against the internal endpoint', () => {
+      expect(S3Client).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ endpoint: 'http://minio:9000' }),
+      );
+    });
+
+    it('builds a public client signed against the public endpoint', () => {
+      expect(S3Client).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ endpoint: 'http://localhost:9000' }),
+      );
+    });
+
+    it('disables automatic request checksums so presigned PUTs stay portable', () => {
+      expect(S3Client).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          requestChecksumCalculation: 'WHEN_REQUIRED',
+        }),
+      );
+    });
+  });
+
   describe('generateUploadPresignedUrl', () => {
-    it('returns URL with public hostname after host replacement', async () => {
+    it('returns the presigned URL signed against the public host', async () => {
       mockGetSignedUrl.mockResolvedValue(
-        'http://minio:9000/streamtube-videos/videos/abc?X-Amz-Signature=sig',
+        'http://localhost:9000/streamtube-videos/videos/abc?X-Amz-Signature=sig',
       );
 
       const url = await service.generateUploadPresignedUrl('videos/abc');
@@ -70,7 +100,7 @@ describe('StorageService', () => {
   });
 
   describe('generateInternalPresignedUrl', () => {
-    it('returns URL with internal hostname (no replacement)', async () => {
+    it('returns the presigned URL signed against the internal host', async () => {
       mockGetSignedUrl.mockResolvedValue(
         'http://minio:9000/streamtube-videos/videos/abc?X-Amz-Signature=sig',
       );
@@ -83,19 +113,22 @@ describe('StorageService', () => {
   });
 
   describe('generateStreamPresignedUrl', () => {
-    it('replaces internal host with public host', async () => {
-      mockGetSignedUrl.mockResolvedValue('http://minio:9000/bucket/key?sig=x');
+    it('returns the presigned URL from the public client', async () => {
+      mockGetSignedUrl.mockResolvedValue(
+        'http://localhost:9000/bucket/key?sig=x',
+      );
 
       const url = await service.generateStreamPresignedUrl('key');
-      expect(url).toContain('http://localhost:9000');
-      expect(url).not.toContain('minio:9000');
+      expect(url).toBe('http://localhost:9000/bucket/key?sig=x');
     });
   });
 
   describe('generateDownloadPresignedUrl', () => {
     it('passes Content-Disposition in the command', async () => {
       const { GetObjectCommand } = jest.requireMock('@aws-sdk/client-s3');
-      mockGetSignedUrl.mockResolvedValue('http://minio:9000/bucket/key?sig=x');
+      mockGetSignedUrl.mockResolvedValue(
+        'http://localhost:9000/bucket/key?sig=x',
+      );
 
       await service.generateDownloadPresignedUrl('key', 'video.mp4');
 
@@ -109,8 +142,7 @@ describe('StorageService', () => {
 
   describe('objectExists', () => {
     it('returns true when HeadObject succeeds', async () => {
-      const mockSend = (S3Client as jest.Mock).mock.results[0].value
-        .send as jest.Mock;
+      const mockSend = internalSend();
       mockSend.mockResolvedValue({});
 
       const result = await service.objectExists('videos/abc');
@@ -118,8 +150,7 @@ describe('StorageService', () => {
     });
 
     it('returns false when HeadObject throws NotFound', async () => {
-      const mockSend = (S3Client as jest.Mock).mock.results[0].value
-        .send as jest.Mock;
+      const mockSend = internalSend();
       const err = Object.assign(new Error('Not Found'), { name: 'NotFound' });
       mockSend.mockRejectedValue(err);
 
@@ -128,8 +159,7 @@ describe('StorageService', () => {
     });
 
     it('re-throws unexpected errors', async () => {
-      const mockSend = (S3Client as jest.Mock).mock.results[0].value
-        .send as jest.Mock;
+      const mockSend = internalSend();
       mockSend.mockRejectedValue(new Error('Network error'));
 
       await expect(service.objectExists('key')).rejects.toThrow(
@@ -140,8 +170,7 @@ describe('StorageService', () => {
 
   describe('putObject', () => {
     it('calls PutObjectCommand with correct params', async () => {
-      const mockSend = (S3Client as jest.Mock).mock.results[0].value
-        .send as jest.Mock;
+      const mockSend = internalSend();
       mockSend.mockResolvedValue({});
       const { PutObjectCommand } = jest.requireMock('@aws-sdk/client-s3');
 
